@@ -152,6 +152,8 @@ function subscriptionRow(overrides: Partial<SubscriptionRow> = {}): Subscription
     name: "Apple",
     logo: null,
     price: "10",
+    balance: null,
+    balance_currency: null,
     currency: "USD",
     billing_cycle: "monthly",
     custom_days: null,
@@ -256,6 +258,18 @@ describe("Cloudflare notifications", () => {
     });
   });
 
+  it("never adds manually recorded balances to notification items", () => {
+    const base = subscription();
+    const options = { ...createDefaultAppSettings(), timezone: "UTC", showExpired: false };
+    const expected = collectNotificationItemsForLocalDate("2026-01-10", options, [base]);
+    expect(expected.length).toBeGreaterThan(0);
+    const actual = collectNotificationItemsForLocalDate("2026-01-10", options, [
+      subscription({ balance: "987654321.123456", balanceCurrency: "EUR" }),
+    ]);
+    expect(actual).toEqual(expected);
+    expect(JSON.stringify(actual)).not.toMatch(/balance|987654321/i);
+  });
+
   it("skips subscriptions with disabled reminders", () => {
     const items = collectNotificationItemsForLocalDate(
       "2026-01-10",
@@ -346,8 +360,8 @@ describe("Cloudflare notifications", () => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) {
         return d1All([{ user_id: "usr_due" }]);
       }
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCTsecret" })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCTsecret" })) };
       }
       if (method === "all" && sql.includes("FROM subscriptions")) {
         return d1All([subscriptionRow()]);
@@ -407,8 +421,8 @@ describe("Cloudflare notifications", () => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) {
         return d1All([{ user_id: "usr_due" }]);
       }
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: [], showExpired: true })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: [], showExpired: true })) };
       }
       if (method === "run" && sql.includes("INSERT OR IGNORE INTO notification_jobs")) {
         return d1Run(1);
@@ -471,8 +485,8 @@ describe("Cloudflare notifications", () => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) {
         return d1All([{ user_id: "usr_due" }]);
       }
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan", "telegram"], serverchanSendKey: "SCT123456" })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan", "telegram"], serverchanSendKey: "SCT123456" })) };
       }
       if (method === "all" && sql.includes("auto_renew = 1")) return d1All([]);
       if (method === "all" && sql.includes("FROM subscriptions")) return d1All([subscriptionRow()]);
@@ -517,8 +531,8 @@ describe("Cloudflare notifications", () => {
     });
     const env = fakeEnv(({ sql, params, method }) => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) return d1All([{ user_id: "usr_due" }]);
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan", "telegram"], serverchanSendKey: "SCT123456" })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan", "telegram"], serverchanSendKey: "SCT123456" })) };
       }
       if (method === "all" && sql.includes("auto_renew = 1")) return d1All([]);
       if (method === "all" && sql.includes("FROM subscriptions")) return d1All([subscriptionRow()]);
@@ -553,8 +567,8 @@ describe("Cloudflare notifications", () => {
     const writes: string[] = [];
     const env = fakeEnv(({ sql, method }) => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) return d1All([{ user_id: "usr_due" }]);
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCT123456" })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCT123456" })) };
       }
       if (method === "all" && sql.includes("auto_renew = 1")) return d1All([]);
       if (method === "all" && sql.includes("FROM subscriptions")) return d1All([subscriptionRow()]);
@@ -585,8 +599,8 @@ describe("Cloudflare notifications", () => {
     let finalizeParams: unknown[] | null = null;
     const env = fakeEnv(({ sql, params, method }) => {
       if (method === "all" && sql.includes("FROM subscription_scheduler_state AS scheduler")) return d1All([{ user_id: "usr_due" }]);
-      if (method === "first" && sql.includes("SELECT settings_json FROM settings")) {
-        return { settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCT123456" })) };
+      if (method === "first" && sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+        return { locale_extension: null, settings_json: JSON.stringify(settings({ enabledChannels: ["serverchan"], serverchanSendKey: "SCT123456" })) };
       }
       if (method === "all" && sql.includes("auto_renew = 1")) return d1All([]);
       if (method === "all" && sql.includes("FROM subscriptions")) return d1All([subscriptionRow()]);

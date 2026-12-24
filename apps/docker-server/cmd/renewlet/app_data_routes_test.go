@@ -35,6 +35,48 @@ func TestSettingsReadCreatesAutoDefaultsWithoutHeader(t *testing.T) {
 	}
 }
 
+func TestSettingsEmailCopyAcrossClientVersions(t *testing.T) {
+	app := newSchemaTestApp(t)
+	if err := ensureSchema(app); err != nil {
+		t.Fatal(err)
+	}
+	registerRecordHooks(app)
+	_, token := createRouteTestUser(t, app, "email-copy-upgrade")
+	const settingsPath = "/api/app/settings"
+	const withEmailCopy = settingsPath + "?include=emailCopy"
+	request := func(method, path, payload string) string {
+		t.Helper()
+		result := serveTestRequest(t, app, method, path, payload, token)
+		if result.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, result.Code, result.Body.String())
+		}
+		return result.Body.String()
+	}
+
+	assertContainsAll(t, request(http.MethodGet, withEmailCopy, ""), `"emailSubject":""`, `"emailIntro":""`)
+	assertContainsAll(t, request(http.MethodPut, withEmailCopy, `{"emailSubject":"Team","emailIntro":"Billing"}`), `"emailSubject":"Team"`, `"emailIntro":"Billing"`)
+	assertNotContainsAny(t, request(http.MethodGet, settingsPath, ""), `"emailSubject"`, `"emailIntro"`)
+	assertNotContainsAny(t, request(http.MethodPut, settingsPath, `{"monthlyBudget":"75"}`), `"emailSubject"`, `"emailIntro"`)
+	assertContainsAll(t, request(http.MethodGet, withEmailCopy, ""), `"emailSubject":"Team"`, `"emailIntro":"Billing"`, `"monthlyBudget":"75"`)
+	assertContainsAll(t, request(http.MethodPut, withEmailCopy, `{"emailIntro":""}`), `"emailSubject":"Team"`, `"emailIntro":""`)
+
+	start := make(chan struct{})
+	statuses := make(chan int, 2)
+	for _, patch := range []string{`{"emailSubject":"New subject"}`, `{"monthlyBudget":"85"}`} {
+		go func() {
+			<-start
+			statuses <- serveTestRequest(t, app, http.MethodPut, settingsPath, patch, token).Code
+		}()
+	}
+	close(start)
+	for range 2 {
+		if status := <-statuses; status != http.StatusOK {
+			t.Errorf("concurrent settings write returned %d", status)
+		}
+	}
+	assertContainsAll(t, request(http.MethodGet, withEmailCopy, ""), `"emailSubject":"New subject"`, `"monthlyBudget":"85"`)
+}
+
 func TestSettingsReadDoesNotPersistRequestLocale(t *testing.T) {
 	app := newSchemaTestApp(t)
 	if err := ensureSchema(app); err != nil {
@@ -89,6 +131,33 @@ func TestSettingsUpdateCreatesAutoDefaultsRegardlessOfRequestLocale(t *testing.T
 	}
 }
 
+func TestSettingsFrenchPreferenceRoundTrip(t *testing.T) {
+	app := newSchemaTestApp(t)
+	if err := ensureSchema(app); err != nil {
+		t.Fatal(err)
+	}
+	registerRecordHooks(app)
+	user, token := createRouteTestUser(t, app, "settings-french-locale")
+	for _, step := range []struct{ method, locale, payload, want string }{
+		{http.MethodPut, "en-US", `{"localePreference":"fr-FR"}`, "fr-FR"},
+		{http.MethodPut, "zh-CN", `{"monthlyBudget":"55"}`, "fr-FR"},
+		{http.MethodGet, "zh-CN", "", "fr-FR"},
+		{http.MethodPut, "fr-FR", `{"localePreference":"auto"}`, "auto"},
+		{http.MethodGet, "fr-FR", "", "auto"},
+	} {
+		result := serveTestRequestWithHeaders(t, app, step.method, "/api/app/settings", step.payload, token, map[string]string{
+			"X-Renewlet-Locale": step.locale,
+		})
+		if result.Code != http.StatusOK {
+			t.Fatalf("%s settings: %d %s", step.method, result.Code, result.Body.String())
+		}
+		body := decodeAPISuccessDataForTest[settingsResponse](t, result.Body.Bytes())
+		if got := settingsRecordLocalePreference(t, app, user.Id); got != step.want || body.Settings.LocalePreference != step.want {
+			t.Fatalf("%s settings: persisted=%q response=%q want=%q", step.method, got, body.Settings.LocalePreference, step.want)
+		}
+	}
+}
+
 func TestSettingsUpdateRejectsUnsupportedOrLegacyLocaleWithoutCreatingRecord(t *testing.T) {
 	app := newSchemaTestApp(t)
 	if err := ensureSchema(app); err != nil {
@@ -97,7 +166,7 @@ func TestSettingsUpdateRejectsUnsupportedOrLegacyLocaleWithoutCreatingRecord(t *
 	registerRecordHooks(app)
 	user, token := createRouteTestUser(t, app, "settings-invalid-locale")
 
-	update := serveTestRequestWithHeaders(t, app, http.MethodPut, "/api/app/settings", `{"localePreference":"fr-FR"}`, token, map[string]string{
+	update := serveTestRequestWithHeaders(t, app, http.MethodPut, "/api/app/settings", `{"localePreference":"de-DE"}`, token, map[string]string{
 		"X-Renewlet-Locale": "zh-CN",
 	})
 	if update.Code != http.StatusBadRequest {

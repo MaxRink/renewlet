@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createDefaultAppSettings } from "@renewlet/shared/settings-defaults";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { subscriptionRepeatReminderContribution } from "./subscription-scheduler-state";
 import { readSuccessData } from "./api-test-helpers";
 import { updateSettings } from "./settings";
 import { countSubscriptionStatuses } from "./subscription-derived-state";
@@ -104,8 +105,8 @@ class TelegramBotTestStatement {
   }
 
   async first<T>(): Promise<T | null> {
-    if (this.sql.includes("SELECT settings_json FROM settings")) {
-      return { settings_json: this.state.settingsJson } as T;
+    if (this.sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+      return { locale_extension: null, settings_json: this.state.settingsJson } as T;
     }
     if (this.sql.includes("FROM telegram_bot_bindings") && this.sql.includes("WHERE user_id = ?")) {
       const userId = String(this.values[0]);
@@ -139,7 +140,7 @@ class TelegramBotTestStatement {
       const rows = this.state.subscriptions.filter((row) => row.user_id === userId);
       return {
         auto_renew_count: rows.filter((row) => row.auto_renew === 1).length,
-        repeat_reminder_count: rows.filter((row) => row.repeat_reminder_enabled === 1 && row.status !== "cancelled").length,
+        repeat_reminder_count: rows.reduce((sum, row) => sum + subscriptionRepeatReminderContribution(row), 0),
       } as T;
     }
     return null;
@@ -320,13 +321,13 @@ describe("Cloudflare Telegram Bot commands", () => {
     await telegramWebhook(webhookRequest(binding.id, SECRET_TOKEN, { update_id: 2, message: { chat: { id: 99999 }, text: "/subscriptions" } }), env, binding.id);
     expect(telegramCalls).toHaveLength(3);
     expect(binding.last_update_id).toBe(1);
-    expect(sqlSince(env, foreignQueryStart)).not.toContain("SELECT settings_json FROM settings");
+    expect(sqlSince(env, foreignQueryStart)).not.toContain("SELECT settings_json, locale_extension FROM settings");
     expect(sqlSince(env, foreignQueryStart)).not.toContain("UPDATE telegram_bot_bindings");
     const nonCommandQueryStart = env.__state.queries.length;
     await telegramWebhook(webhookRequest(binding.id, SECRET_TOKEN, { update_id: 2, message: { chat: { id: Number(CHAT_ID) }, text: "hello" } }), env, binding.id);
     expect(telegramCalls).toHaveLength(3);
     expect(binding.last_update_id).toBe(1);
-    expect(sqlSince(env, nonCommandQueryStart)).not.toContain("SELECT settings_json FROM settings");
+    expect(sqlSince(env, nonCommandQueryStart)).not.toContain("SELECT settings_json, locale_extension FROM settings");
     expect(sqlSince(env, nonCommandQueryStart)).not.toContain("UPDATE telegram_bot_bindings");
     await telegramWebhook(webhookRequest(binding.id, SECRET_TOKEN, { update_id: 3, message: { chat: { id: Number(CHAT_ID) }, text: "/subscriptions" } }), env, binding.id);
     expect(telegramCalls).toHaveLength(4);
@@ -336,7 +337,7 @@ describe("Cloudflare Telegram Bot commands", () => {
     await telegramWebhook(webhookRequest(binding.id, SECRET_TOKEN, { update_id: 4, message: { chat: { id: Number(CHAT_ID) }, text: "/due 30abc" } }), env, binding.id);
     expect(telegramCalls).toHaveLength(5);
     expect(String(telegramCalls[4]!.body["text"])).toContain("未来 30 天续费");
-    expect(countSql(sqlSince(env, dueQueryStart), "SELECT settings_json FROM settings")).toBe(1);
+    expect(countSql(sqlSince(env, dueQueryStart), "SELECT settings_json, locale_extension FROM settings")).toBe(1);
     await telegramWebhook(webhookRequest(binding.id, SECRET_TOKEN, { update_id: 5, message: { chat: { id: Number(CHAT_ID) }, text: "/due 367" } }), env, binding.id);
     expect(telegramCalls).toHaveLength(6);
     expect(String(telegramCalls[5]!.body["text"])).toContain("未来 366 天续费");
@@ -427,6 +428,8 @@ function subscriptionRow(overrides: Partial<SubscriptionRow> = {}): Subscription
     name: "Telegram Plan",
     logo: null,
     price: "12",
+    balance: null,
+    balance_currency: null,
     currency: "USD",
     billing_cycle: "monthly",
     custom_days: null,

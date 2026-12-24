@@ -64,6 +64,8 @@ export function createDefaultAppSettings(options: DefaultSettingsOptions = {}): 
     smtpReplyTo: "",
     notifyMultipleAddresses: false,
     recipientEmail: "",
+    emailSubject: "",
+    emailIntro: "",
     barkServerUrl: "https://api.day.app",
     barkDeviceKey: "",
     barkSilentPush: false,
@@ -74,7 +76,7 @@ export function createDefaultAppSettings(options: DefaultSettingsOptions = {}): 
     pushplusToken: "",
     aiRecognition: {
       providerType: "openai",
-      transportProtocol: "openai-chat",
+      transportProtocol: "openai-responses",
       model: "",
       modelInputMode: "select",
       baseUrl: "",

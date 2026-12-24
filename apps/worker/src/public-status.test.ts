@@ -111,8 +111,8 @@ class PublicStatusTestStatement {
         return this.state.pages.find((page) => page.token === this.values[0]) as T | undefined ?? null;
       }
     }
-    if (this.sql.includes("SELECT settings_json FROM settings")) {
-      return this.state.settingsJson === null ? null : { settings_json: this.state.settingsJson } as T;
+    if (this.sql.includes("SELECT settings_json, locale_extension FROM settings")) {
+      return this.state.settingsJson === null ? null : { locale_extension: null, settings_json: this.state.settingsJson } as T;
     }
     if (this.sql.includes("SELECT config_json FROM custom_configs")) {
       return this.state.customConfigJson === null ? null : { config_json: this.state.customConfigJson } as T;
@@ -227,6 +227,8 @@ function subscriptionRow(overrides: Partial<SubscriptionRow> = {}): Subscription
     name: "Visible Plan",
     logo: null,
     price: "12",
+    balance: null,
+    balance_currency: null,
     currency: "USD",
     billing_cycle: "monthly",
     custom_days: null,
@@ -313,6 +315,14 @@ afterEach(() => {
 });
 
 describe("public status worker handlers", () => {
+  it.each([false, true])("never exposes balance in raw public response, showPrices=%s", async (showPrices) => {
+    const env = createEnv({ pages: [publicPage({ show_prices: Number(showPrices) })],
+      subscriptions: [subscriptionRow({ balance: "98765.4321", balance_currency: "EUR" })] });
+    const response = await readPublicStatus(publicRequest(`/api/public/status/${TOKEN}`), env, TOKEN);
+    const raw = await response.text();
+    expect(response.status).toBe(200);
+    expect(raw).not.toMatch(/balance|98765/);
+  });
   it("manages the private public status URL lifecycle without exposing token as a setting", async () => {
     const env = createEnv();
 

@@ -19,6 +19,8 @@ type UpdateSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]
 
 export interface SettingsFormController {
   settings: AppSettings;
+  savedLocalePreference: AppSettings["localePreference"];
+  emailCopyErrors: { subject: boolean; intro: boolean } | null;
   secretStatus: SettingsSecretStatus;
   clearSecret: (key: SettingsSecretKey) => void;
   effectiveThemeMode: ThemeMode;
@@ -69,6 +71,7 @@ export interface SettingsFormController {
   telegramBotCommands: SettingsTelegramBotCommandsController;
   authSecurity: SettingsAuthSecurityController;
   password: PasswordChangeController;
+  oidcEnabled?: boolean | undefined;
   passwordResetEnabled: boolean;
   externalIntegrationsDisabled: boolean;
   sensitiveAccountActionsDisabled: boolean;

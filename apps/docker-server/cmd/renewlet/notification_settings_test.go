@@ -7,9 +7,35 @@ import (
 	"testing"
 )
 
+func TestEmailCopyPatchPreservesOmittedFieldsAndCountsCodePoints(t *testing.T) {
+	settings, err := settingsFromValue(json.RawMessage(`{"localePreference":"auto"}`))
+	if err != nil || settings.EmailSubject != "" || settings.EmailIntro != "" {
+		t.Fatalf("reading existing settings: %v", err)
+	}
+	subject, intro := strings.Repeat("🌏", 120), strings.Repeat("🌏", 498)+"\n文"
+	patch, _ := json.Marshal(map[string]string{"emailSubject": subject, "emailIntro": intro})
+	settings, err = mergeSettingsForWrite(settings, patch)
+	if err != nil || settings.EmailSubject != subject || settings.EmailIntro != intro {
+		t.Fatalf("writing Unicode copy: %v", err)
+	}
+	for _, raw := range []string{`{"emailSubject":null}`, `{"emailIntro":null}`, `{"emailSubject":"header\n"}`, `{"emailSubject":"a\tb"}`,
+		`{"emailSubject":"x\u0085"}`, `{"emailSubject":"x\u2028"}`, `{"emailSubject":"` + subject + `字"}`, `{"emailIntro":"` + strings.Repeat("字", 501) + `"}`} {
+		if _, err := mergeSettingsForWrite(settings, json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted invalid email copy %q", raw)
+		}
+	}
+	cleared, err := mergeSettingsForWrite(settings, json.RawMessage(`{"emailSubject":""}`))
+	if err != nil || cleared.EmailSubject != "" || cleared.EmailIntro != intro {
+		t.Fatalf("clearing only the subject: %v", err)
+	}
+}
+
 func TestSettingsFromValueRejectsUnsupportedPersistedLocalePreference(t *testing.T) {
-	if _, err := settingsFromValue(json.RawMessage(`{"localePreference":"fr-FR","monthlyBudget":"2333"}`)); err == nil {
+	if _, err := settingsFromValue(json.RawMessage(`{"localePreference":"de-DE","monthlyBudget":"2333"}`)); err == nil {
 		t.Fatal("expected unsupported persisted locale preference to fail")
+	}
+	if _, err := settingsFromValue(json.RawMessage(`{"localePreference":"fr-FR","monthlyBudget":"2333"}`)); err != nil {
+		t.Fatalf("expected fr-FR persisted locale preference to be accepted, got %v", err)
 	}
 	if _, err := settingsFromValue(json.RawMessage(`{"monthlyBudget":"2333"}`)); err == nil {
 		t.Fatal("expected missing persisted locale preference to fail")
@@ -52,6 +78,67 @@ func TestLunarCalendarSettingDefaultsAndRoundTrips(t *testing.T) {
 	}
 }
 
+func TestSettingsFromValueMigratesLegacyAIRecognitionShapeInMemory(t *testing.T) {
+	settings, err := settingsFromValue(json.RawMessage(`{"localePreference":"auto","aiRecognition":{"provider":"openai","transportProtocol":"openai-chat","model":"gpt-6.1-sol","modelInputMode":"manual","baseUrl":"https://gateway.example.com/v1","apiKey":"sk-legacy","defaultThinkingControl":{"provider":"openai","effort":"minimal"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.AIRecognition.ProviderType != aiProviderTypeOpenAI || settings.AIRecognition.TransportProtocol != aiProtocolOpenAIResponses {
+		t.Fatalf("legacy AI settings should use canonical OpenAI Responses transport: %#v", settings.AIRecognition)
+	}
+	if settings.AIRecognition.Model != "gpt-6.1-sol" || settings.AIRecognition.ModelInputMode != "manual" || settings.AIRecognition.BaseURL != "https://gateway.example.com/v1" || settings.AIRecognition.APIKey != "sk-legacy" {
+		t.Fatalf("legacy AI settings lost user values: %#v", settings.AIRecognition)
+	}
+	if settings.AIRecognition.DefaultThinkingControl != nil {
+		t.Fatalf("incompatible GPT-6.1-sol effort should be cleared: %#v", settings.AIRecognition.DefaultThinkingControl)
+	}
+}
+
+func TestSettingsFromValueUsesValidLegacyProviderAliasWhenProviderTypeIsDirty(t *testing.T) {
+	settings, err := settingsFromValue(json.RawMessage(`{"localePreference":"auto","aiRecognition":{"providerType":"removed-provider","provider":"openai-compatible","model":"custom-model","baseUrl":"https://gateway.example.com/v1","apiKey":"legacy-key"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.AIRecognition.ProviderType != aiProviderTypeOpenAICompatible || settings.AIRecognition.TransportProtocol != aiProtocolOpenAIChat {
+		t.Fatalf("valid legacy provider alias should win over dirty providerType: %#v", settings.AIRecognition)
+	}
+	if settings.AIRecognition.Model != "custom-model" || settings.AIRecognition.APIKey != "legacy-key" {
+		t.Fatalf("legacy provider alias migration lost user values: %#v", settings.AIRecognition)
+	}
+}
+
+func TestSettingsFromValueClearsInvalidLegacyThinkingValueWithoutDroppingConfig(t *testing.T) {
+	settings, err := settingsFromValue(json.RawMessage(`{"localePreference":"auto","aiRecognition":{"provider":"openai","model":"gpt-6.1-sol","modelInputMode":"manual","baseUrl":"https://gateway.example.com/v1","apiKey":"legacy-key","defaultThinkingControl":{"provider":"openai","effort":123}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.AIRecognition.DefaultThinkingControl != nil {
+		t.Fatalf("invalid legacy effort should use model default, got %#v", settings.AIRecognition.DefaultThinkingControl)
+	}
+	if settings.AIRecognition.APIKey != "legacy-key" || settings.AIRecognition.BaseURL != "https://gateway.example.com/v1" || settings.AIRecognition.ModelInputMode != "manual" {
+		t.Fatalf("invalid legacy effort must not drop the remaining AI settings: %#v", settings.AIRecognition)
+	}
+}
+
+func TestSettingsFromValueRejectsUnknownNestedThinkingField(t *testing.T) {
+	if _, err := settingsFromValue(json.RawMessage(`{"localePreference":"auto","aiRecognition":{"provider":"openai","model":"gpt-5.1","defaultThinkingControl":{"provider":"openai","effort":"high","unexpected":true}}}`)); err == nil {
+		t.Fatal("expected unknown nested thinking field to fail the strict settings contract")
+	}
+}
+
+func TestMergeSettingsRequestPreservesAISecretOnPartialPublicPatch(t *testing.T) {
+	base := defaultAppSettings()
+	base.AIRecognition.APIKey = "stored-ai-secret"
+	base.AIRecognition.Model = "gpt-5.1"
+	next, err := mergeSettingsRequest(base, json.RawMessage(`{"aiRecognition":{"model":"gpt-6.1-sol"},"secretUpdates":{"aiRecognition.apiKey":{"action":"keep"}}}`), defaultAppLocale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.AIRecognition.Model != "gpt-6.1-sol" || next.AIRecognition.APIKey != "stored-ai-secret" {
+		t.Fatalf("partial AI patch must preserve existing secret and update model: %#v", next.AIRecognition)
+	}
+}
+
 func TestSubscriptionPriceReferenceSettingsDefaultRecoverAndWriteValidation(t *testing.T) {
 	defaults := defaultAppSettings()
 	if defaults.SubscriptionPriceReferenceEnabled {
@@ -82,7 +169,7 @@ func TestSubscriptionPriceReferenceSettingsDefaultRecoverAndWriteValidation(t *t
 }
 
 func TestMergeSettingsForWriteRejectsUnsupportedOrLegacyLocale(t *testing.T) {
-	if _, err := mergeSettingsForWrite(defaultAppSettings(), json.RawMessage(`{"localePreference":"fr-FR"}`)); err == nil {
+	if _, err := mergeSettingsForWrite(defaultAppSettings(), json.RawMessage(`{"localePreference":"de-DE"}`)); err == nil {
 		t.Fatal("expected unsupported locale preference write to fail")
 	}
 	if _, err := mergeSettingsForWrite(defaultAppSettings(), json.RawMessage(`{"locale":"zh-CN"}`)); err == nil {

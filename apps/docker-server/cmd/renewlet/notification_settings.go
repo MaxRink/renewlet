@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -45,7 +46,7 @@ func createSettingsRecord(app core.App, userID string, settings appSettings) (*c
 	}
 	record := core.NewRecord(collection)
 	record.Set("user", userID)
-	record.Set("settings", settings)
+	setSettingsRecord(record, settings)
 	if err := app.Save(record); err != nil {
 		return nil, err
 	}
@@ -98,7 +99,41 @@ func currentUserSettingsWithPatch(app core.App, user *core.Record, patch json.Ra
 
 func settingsFromRecord(record *core.Record) (appSettings, error) {
 	// 排他迁移后，存在的 settings 记录必须满足数据库契约；静默回落会掩盖漂移并以默认值执行后台任务。
-	return settingsFromValue(record.Get("settings"))
+	settings, err := settingsFromValue(record.Get("settings"))
+	if err != nil {
+		return appSettings{}, err
+	}
+	extension := record.GetString("localeExtension")
+	if !validStoredLocalePreference(settings.LocalePreference, extension) {
+		return appSettings{}, errors.New("APP_LOCALE_PREFERENCE_UNSUPPORTED")
+	}
+	if extension != "" {
+		settings.LocalePreference = extension
+	}
+	return settings, nil
+}
+
+func validStoredLocalePreference(preference, extension string) bool {
+	if extension != "" {
+		return preference == string(autoLocalePreference) && extension == string(preferenceFrFR)
+	}
+	switch appLocalePreference(preference) {
+	case autoLocalePreference, preferenceZhCN, preferenceEnUS, preferenceRuRU:
+		return true
+	default:
+		return false
+	}
+}
+
+// 写入的是合并后的完整偏好。新端显式选择 auto 也要清空扩展，不能仅比较旧端可见的 JSON 值。
+func setSettingsRecord(record *core.Record, settings appSettings) {
+	extension := ""
+	if settings.LocalePreference == string(preferenceFrFR) {
+		extension = settings.LocalePreference
+		settings.LocalePreference = string(autoLocalePreference)
+	}
+	record.Set("localeExtension", extension)
+	record.Set("settings", settings)
 }
 
 func settingsFromValue(value interface{}) (appSettings, error) {
@@ -144,8 +179,22 @@ func mergeSettingsWithOptions(base appSettings, patch json.RawMessage, validateW
 	if err != nil {
 		return base, err
 	}
-	if err := decodeStrictJSONBytesInto(patch, &settings, validationLocale, false); err != nil {
+	// JSON null 解码到 Go string 会静默保留旧值；这两个字段只有空字符串表示恢复默认，省略则保留草稿基线。
+	target := struct {
+		*appSettings
+		EmailSubject *string `json:"emailSubject"`
+		EmailIntro   *string `json:"emailIntro"`
+	}{&settings, &settings.EmailSubject, &settings.EmailIntro}
+	if err := decodeStrictJSONBytesInto(patch, &target, validationLocale, false); err != nil {
 		return base, err
+	}
+	if target.EmailSubject == nil || runeCount(settings.EmailSubject) > emailSubjectMaxRunes || strings.IndexFunc(settings.EmailSubject, func(char rune) bool {
+		return unicode.IsControl(char) || char == '\u2028' || char == '\u2029'
+	}) >= 0 {
+		return base, errors.New(serverText(validationLocale, "email.invalidSubject"))
+	}
+	if target.EmailIntro == nil || runeCount(settings.EmailIntro) > emailIntroMaxRunes {
+		return base, errors.New(serverText(validationLocale, "email.invalidIntro"))
 	}
 	// 旧语言值只归一次性 migration 所有；运行时读取与写入都必须拒绝迁移后的契约漂移。
 	if !isSupportedLocalePreference(settings.LocalePreference) {

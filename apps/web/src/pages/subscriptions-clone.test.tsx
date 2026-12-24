@@ -61,6 +61,11 @@ vi.mock("@/hooks/use-subscriptions", () => ({
   useSubscriptionDetail: () => ({ data: undefined, error: null, isPending: false }),
 }));
 
+// 复制操作不依赖公开页管理状态；明确固定该边界，避免页面挂载时隐式发送请求。
+vi.mock("@/hooks/use-public-status-page", () => ({
+  usePublicStatusPageStatus: () => ({ data: { enabled: false }, isSuccess: true }),
+}));
+
 vi.mock("@/hooks/use-settings", () => ({
   useSettingsEnvelope: mocks.useSettingsEnvelope,
   useSettings: () => {
@@ -191,7 +196,6 @@ vi.mock("@/components/subscription-category-filter", () => ({
 }));
 
 vi.mock("@/components/subscription-tag-filter-drawer", () => ({
-  SelectedTagScroller: () => null,
   SubscriptionTagFilterDrawer: () => null,
   SubscriptionTagFilterPopover: () => null,
 }));

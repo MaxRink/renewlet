@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, type AppSettings } from "@/types/subscription";
 import { BUILT_IN_ICON_PROVIDERS, type BuiltInIconProvider } from "@renewlet/shared/built-in-icons";
 import {
   applySettingsSecretUpdates,
+  appSettingsSchema,
   appSettingsSecretStatus,
   type SettingsSecretUpdates,
 } from "@renewlet/shared/schemas/settings";
@@ -99,11 +100,11 @@ const mocks = vi.hoisted(() => ({
   openWindow: vi.fn(),
   isCloudflareRuntime: false,
   accountIdentity: { email: "alice@example.com" as string | null, role: "admin", banned: false },
-  appStatus: { status: "ready", data: { setupRequired: false, setupEnabled: true, demoMode: false, turnstile: { enabled: false, siteKey: "" } }, error: null, isLoading: false, isRefreshing: false, isReady: true, retry: vi.fn() } as AppStatusState,
+  appStatus: { status: "ready", data: { setupRequired: false, setupEnabled: true, demoMode: false, passwordReset: false, oidc: false, turnstile: { enabled: false, siteKey: "" } }, error: null, isLoading: false, isRefreshing: false, isReady: true, retry: vi.fn() } as AppStatusState,
 }));
 
 function settingsMutationResult(command: SettingsMutationCommand) {
-  const persisted = applySettingsSecretUpdates(command.patch, command.secretUpdates);
+  const persisted = applySettingsSecretUpdates(appSettingsSchema.parse(command.patch), command.secretUpdates);
   const secretStatus = appSettingsSecretStatus(persisted);
   mocks.remoteSecretStatus = secretStatus;
   return { settings: command.patch, secretStatus };
@@ -423,7 +424,7 @@ export function setupSettingsFormControllerTestEnvironment() {
     mocks.customConfig = DEFAULT_CUSTOM_CONFIG;
     mocks.isCloudflareRuntime = false;
     mocks.accountIdentity = { email: "alice@example.com", role: "admin", banned: false };
-    mocks.appStatus = { status: "ready", data: { setupRequired: false, setupEnabled: true, demoMode: false, turnstile: { enabled: false, siteKey: "" } }, error: null, isLoading: false, isRefreshing: false, isReady: true, retry: vi.fn() };
+    mocks.appStatus = { status: "ready", data: { setupRequired: false, setupEnabled: true, demoMode: false, passwordReset: false, oidc: false, turnstile: { enabled: false, siteKey: "" } }, error: null, isLoading: false, isRefreshing: false, isReady: true, retry: vi.fn() };
     mocks.authSecuritySettings = { data: { turnstile: { enabled: false, siteKey: "", secretConfigured: false } }, isLoading: false };
     mocks.updateSettingsMutateAsync.mockImplementation(async (command: SettingsMutationCommand) => settingsMutationResult(command));
     mocks.updateAuthSecurityMutateAsync.mockImplementation(async (body: { turnstile: { enabled: boolean; siteKey: string; secret?: string } }) => ({

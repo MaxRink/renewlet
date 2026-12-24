@@ -16,7 +16,7 @@ import {
 import { customConfigSchema } from "@renewlet/shared/schemas/custom-config";
 import type { ApiAppSettings } from "@renewlet/shared/schemas/settings";
 import { mergeAppSettingsPatch } from "@renewlet/shared/settings-normalization";
-import { getSettings, listSubscriptions, newId, nowIso, parseJsonObject, toApiSubscription } from "./db";
+import { getStoredSettingsRow, listSubscriptions, newId, nowIso, parseJsonObject, settingsFromRow, toApiSubscription, writeSettingsBatch } from "./db";
 import { requestLocale, readJsonWithLimitAndSize, HttpError, successJson, type AppLocale } from "./http";
 import { serverText } from "./server-i18n";
 import { requireAuth } from "./auth";
@@ -80,18 +80,13 @@ async function applyImportRequest(request: Request, env: Env, metrics: { bodyByt
   const statements: D1PreparedStatement[] = [];
   const subscriptionMutations: SubscriptionDerivedMutation[] = [];
   const existingMatches = buildExistingImportMatches(existing);
-  const settingsForRows = await getSettings(env, auth.user.id);
+  const originalSettings = await getStoredSettingsRow(env, auth.user.id);
+  const settingsForRows = settingsFromRow(originalSettings);
   let finalSettingsForMirrors = settingsForRows;
   let scheduleSettingsChanged = false;
   if (body.payload.settings) {
     finalSettingsForMirrors = mergeAppSettingsPatch(settingsForRows, body.payload.settings);
     scheduleSettingsChanged = importSettingsAffectSchedule(settingsForRows, finalSettingsForMirrors);
-    // settings merge 先套默认值和清洗规则，再写 JSON；导入文件不能绕过设置页契约塞入未知字段。
-    statements.push(env.DB.prepare(`
-      INSERT INTO settings (user_id, settings_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(user_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at
-    `).bind(auth.user.id, JSON.stringify(finalSettingsForMirrors), timestamp, timestamp));
   }
   for (const item of preview.items) {
     if (item.action !== "create" && item.action !== "replace") continue;
@@ -132,7 +127,7 @@ async function applyImportRequest(request: Request, env: Env, metrics: { bodyByt
     statements.push(...await buildSubscriptionSchedulerRefreshStatements(env, auth.user.id, {
       resetAutoRenewCheck: false,
       settings: finalSettingsForMirrors,
-      repeatCandidates: rows.filter((row) => row.repeat_reminder_enabled === 1 && row.status !== "cancelled").map(toApiSubscription),
+      repeatCandidates: rows.filter((row) => subscriptionRepeatReminderContribution(row) > 0).map(toApiSubscription),
       aggregateCounts: {
         autoRenewCount: rows.filter((row) => row.auto_renew === 1).length,
         repeatReminderCount: rows.reduce((count, row) => count + subscriptionRepeatReminderContribution(row), 0),
@@ -153,7 +148,11 @@ async function applyImportRequest(request: Request, env: Env, metrics: { bodyByt
     statements.push(exchangeRateSnapshotUpsertStatement(env, auth.user.id, snapshot, timestamp));
   }
 
-  if (statements.length > 0) {
+  if (body.payload.settings) {
+    if (!await writeSettingsBatch(env, auth.user.id, originalSettings, finalSettingsForMirrors, statements)) {
+      throw new HttpError(409, serverText(locale, "settings.writeConflict"), "SETTINGS_WRITE_CONFLICT");
+    }
+  } else if (statements.length > 0) {
     // D1 batch 在同一事务里执行；导入要么整体写入，要么让调用方看到明确失败。
     await env.DB.batch(statements);
   }

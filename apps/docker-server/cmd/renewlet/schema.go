@@ -124,38 +124,10 @@ func ensureCollectionsSchema(app core.App) error {
 	if err := ensureAuthSecuritySettingsCollection(app); err != nil {
 		return err
 	}
-	if err := ensureOIDCIdentitiesCollection(app); err != nil {
+	if err := ensureOIDCCollections(app, users); err != nil {
 		return err
 	}
 	return ensureMediaIconIndexesCollection(app)
-}
-
-func ensureOIDCIdentitiesCollection(app core.App) error {
-	users, err := app.FindCollectionByNameOrId("users")
-	if err != nil {
-		return err
-	}
-	return ensureCollection(app, "oidc_identities", func(c *core.Collection) error {
-		// This is an internal linking table. Never expose identity subjects through the PocketBase REST API.
-		// A contradictory field predicate is valid PocketBase syntax and remains closed even to authenticated users.
-		deny := "issuer = 'oidc-internal-denied' && issuer = 'oidc-internal-allowed'"
-		c.ListRule, c.ViewRule, c.CreateRule, c.UpdateRule, c.DeleteRule = types.Pointer(deny), types.Pointer(deny), types.Pointer(deny), types.Pointer(deny), types.Pointer(deny)
-		for _, field := range []core.Field{
-			&core.RelationField{Name: "user", CollectionId: users.Id, MaxSelect: 1, Required: true},
-			&core.TextField{Name: "issuer", Required: true, Max: 2048},
-			&core.TextField{Name: "subject", Required: true, Max: 512},
-		} {
-			if err := upsertField(c, field); err != nil {
-				return err
-			}
-		}
-		if err := ensureAutodates(c); err != nil {
-			return err
-		}
-		c.AddIndex("idx_oidc_identities_issuer_subject_unique", true, "issuer, subject", "")
-		c.AddIndex("idx_oidc_identities_user_issuer_unique", true, "user, issuer", "")
-		return nil
-	})
 }
 
 func ensureUsersCollectionSchema(app core.App, users *core.Collection) error {
@@ -302,6 +274,8 @@ func ensureSubscriptionsCollection(app core.App, users *core.Collection) error {
 			&core.TextField{Name: "name", Required: true, Max: 120},
 			&core.TextField{Name: "logo", Max: maxLogoReferenceLength},
 			subscriptionPriceTextField(),
+			&core.TextField{Name: "balance", Max: 17},
+			&core.TextField{Name: "balanceCurrency", Max: 3, Pattern: `^$|^[A-Z]{3}$`},
 			&core.TextField{Name: "currency", Required: true, Max: 8, Pattern: `^[A-Z]{3}$`},
 			&core.SelectField{Name: "billingCycle", Required: true, Values: []string{"weekly", "monthly", "quarterly", "semi-annual", "annual", "custom", "one-time"}},
 			&core.NumberField{Name: "customDays", OnlyInt: true, Min: &minZero},
@@ -423,6 +397,10 @@ func ensureSettingsCollection(app core.App, users *core.Collection) error {
 		if err := upsertField(c, &core.JSONField{Name: "settings", MaxSize: 65536}); err != nil {
 			return err
 		}
+		// v0.3.40 严格解码并整包回写 settings JSON，但会保留已注册的同表字段。扩展偏好仅通过产品 API 合并读写。
+		if err := upsertField(c, &core.SelectField{Name: "localeExtension", Hidden: true, MaxSelect: 1, Values: []string{string(preferenceFrFR)}}); err != nil {
+			return err
+		}
 		if err := ensureAutodates(c); err != nil {
 			return err
 		}
@@ -517,6 +495,7 @@ func ensureAuthSecuritySettingsCollection(app core.App) error {
 		fields := []core.Field{
 			&core.TextField{Name: "key", Required: true, Max: 32, Pattern: `^global$`},
 			&core.BoolField{Name: "turnstileEnabled"},
+			&core.BoolField{Name: "oidcEnabled"}, &core.TextField{Name: "oidcConfig", Max: 32768}, &core.TextField{Name: "oidcRevision", Max: 128},
 			&core.TextField{Name: "turnstileSiteKey", Max: 256},
 			&core.TextField{Name: "turnstileSecret", Max: 4096},
 		}

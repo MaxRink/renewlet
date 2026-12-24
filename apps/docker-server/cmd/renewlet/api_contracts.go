@@ -60,7 +60,6 @@ type appStatusResponse struct {
 	SetupRequired bool                  `json:"setupRequired"`
 	SetupEnabled  bool                  `json:"setupEnabled"`
 	DemoMode      bool                  `json:"demoMode"`
-	OIDCEnabled   bool                  `json:"oidcEnabled"`
 	Turnstile     turnstilePublicConfig `json:"turnstile"`
 }
 
@@ -321,26 +320,6 @@ type adminPatchUserRequest struct {
 	NewPassword *string `json:"newPassword,omitempty"`
 }
 
-// adminOIDCLinkRequest is intentionally explicit: linking never infers a
-// local account from an email address or creates a new account.
-type adminOIDCLinkRequest struct {
-	UserID  string `json:"userId" validate:"required"`
-	Issuer  string `json:"issuer" validate:"required"`
-	Subject string `json:"subject" validate:"required"`
-	Email   string `json:"email" validate:"required,email"`
-}
-
-func (r *adminOIDCLinkRequest) Validate(locale appLocale) error {
-	r.UserID = strings.TrimSpace(r.UserID)
-	r.Issuer = strings.TrimRight(strings.TrimSpace(r.Issuer), "/")
-	r.Subject = strings.TrimSpace(r.Subject)
-	r.Email = strings.TrimSpace(r.Email)
-	if r.UserID == "" || r.Issuer == "" || r.Subject == "" || !isValidEmailAddress(r.Email) {
-		return errors.New(serverText(locale, "common.invalidRequestParameters"))
-	}
-	return nil
-}
-
 // Validate 校验管理员用户 patch 请求。
 // 为什么要求至少一个字段：空 patch 通常意味着前端状态机误触发，应该显式失败。
 func (r *adminPatchUserRequest) Validate(locale appLocale) error {
@@ -392,15 +371,40 @@ type calendarFeedCreateRequest struct{}
 
 // subscriptionRenewRequest 是手动续订的显式 payload；URL id 和当前登录用户仍是 owner 写入边界。
 type subscriptionRenewRequest struct {
-	Mode                         string                    `json:"mode"`
-	Price                        string                    `json:"price"`
-	Currency                     string                    `json:"currency"`
-	StartDate                    optionalJSONField[string] `json:"startDate"`
-	NextBillingDate              string                    `json:"nextBillingDate"`
-	AutoCalculateNextBillingDate bool                      `json:"autoCalculateNextBillingDate"`
+	ExpectedNextBillingDate      string                                           `json:"expectedNextBillingDate"`
+	ExpectedUpdatedAt            string                                           `json:"expectedUpdatedAt"`
+	Mode                         string                                           `json:"mode"`
+	Price                        string                                           `json:"price"`
+	Currency                     string                                           `json:"currency"`
+	StartDate                    optionalJSONField[string]                        `json:"startDate"`
+	NextBillingDate              string                                           `json:"nextBillingDate"`
+	AutoCalculateNextBillingDate bool                                             `json:"autoCalculateNextBillingDate"`
+	CostSharingMemberJoinedDates optionalJSONField[[]subscriptionRenewMemberDate] `json:"costSharingMemberJoinedDates"`
+}
+
+type subscriptionRenewMemberDate struct {
+	ID         string `json:"id"`
+	JoinedDate string `json:"joinedDate"`
+}
+
+func (r *subscriptionRenewMemberDate) UnmarshalJSON(data []byte) error {
+	// optionalJSONField 的泛型解码不继承外层 DisallowUnknownFields，成员日期字段必须自行保持严格边界。
+	type memberDate subscriptionRenewMemberDate
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*memberDate)(r))
 }
 
 func (r *subscriptionRenewRequest) Validate(locale appLocale) error {
+	if err := requireDateOnly(r.ExpectedNextBillingDate, "EXPECTED_NEXT_BILLING_DATE"); err != nil {
+		return errors.New(serverText(locale, "common.invalidRequestParameters"))
+	}
+	if len(r.ExpectedUpdatedAt) > 64 {
+		return errors.New(serverText(locale, "common.invalidRequestParameters"))
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.ExpectedUpdatedAt); err != nil {
+		return errors.New(serverText(locale, "common.invalidRequestParameters"))
+	}
 	r.Mode = strings.TrimSpace(r.Mode)
 	if r.Mode != "continue" && r.Mode != "restart" {
 		return errors.New(serverText(locale, "common.invalidRequestParameters"))
@@ -432,6 +436,21 @@ func (r *subscriptionRenewRequest) Validate(locale appLocale) error {
 	}
 	if r.StartDate.Set && !r.StartDate.Null && r.StartDate.Value != "" && r.NextBillingDate < r.StartDate.Value {
 		return errors.New(serverText(locale, "common.invalidRequestParameters"))
+	}
+	if r.CostSharingMemberJoinedDates.Set {
+		if r.Mode != "restart" || r.CostSharingMemberJoinedDates.Null || len(r.CostSharingMemberJoinedDates.Value) > 20 {
+			return errors.New(serverText(locale, "subscription.renewCostSharingInvalid"))
+		}
+		seen := map[string]bool{}
+		for i := range r.CostSharingMemberJoinedDates.Value {
+			member := &r.CostSharingMemberJoinedDates.Value[i]
+			member.ID = strings.TrimSpace(member.ID)
+			member.JoinedDate = strings.TrimSpace(member.JoinedDate)
+			if member.ID == "" || len([]rune(member.ID)) > 80 || seen[member.ID] || !isValidDateOnly(member.JoinedDate) {
+				return errors.New(serverText(locale, "subscription.renewCostSharingInvalid"))
+			}
+			seen[member.ID] = true
+		}
 	}
 	return nil
 }

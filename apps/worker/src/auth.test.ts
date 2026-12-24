@@ -328,7 +328,7 @@ describe("Cloudflare auth settings initialization", () => {
       expiresAt: "2026-06-03T00:05:00.000Z",
       methods: ["totp"],
     });
-    expect(mocks.createMfaAuthTicket).toHaveBeenCalledWith(expect.anything(), "usr_mfa", ["totp"]);
+    expect(mocks.createMfaAuthTicket).toHaveBeenCalledWith(expect.anything(), "usr_mfa", ["totp"], undefined);
     expect(run).not.toHaveBeenCalled();
   });
 });
@@ -644,7 +644,7 @@ function envFixture(updateRun: ReturnType<typeof vi.fn>, authSecurity?: AuthSecu
           if (sql.includes("FROM subscription_scheduler_state")) {
             return { first: vi.fn().mockResolvedValue(null) };
           }
-          if (sql.includes("SELECT settings_json FROM settings")) {
+          if (sql.includes("SELECT settings_json, locale_extension FROM settings")) {
             return { first: vi.fn().mockResolvedValue(null) };
           }
           if (sql.includes("FROM auth_security_settings")) {
